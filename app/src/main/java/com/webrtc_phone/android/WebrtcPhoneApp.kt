@@ -1,6 +1,10 @@
 package com.webrtc_phone.android
 
 import android.app.Application
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import android.content.Context
 import com.webrtc_phone.android.core.net.CertificatePinStore
 import com.webrtc_phone.android.core.net.HttpClientFactory
@@ -45,6 +49,7 @@ class AppContainer(context: Context) {
         val s = sessions.session.value
         if (s == null) {
             scoped?.second?.devices?.close()
+            settings.bind(null, null)
             scoped = null
             return null
         }
@@ -52,8 +57,10 @@ class AppContainer(context: Context) {
         scoped?.second?.devices?.close()
         val api = sessions.api() ?: return null
         val endpoint = ServerEndpoint.parse(s.serverUrl) ?: return null
+        settings.bind(s, api.client)
         val socket = DashboardSocket(
             httpFactory, endpoint,
+            onSettings = settings::refresh,
             tokenProvider = { sessions.session.value?.token },
             onUnauthorized = { sessions.expire("登录已过期，请重新登录") },
         )
@@ -74,6 +81,9 @@ class WebrtcPhoneApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+            container.sessions.session.collect { container.userScope() }
+        }
     }
 }
 

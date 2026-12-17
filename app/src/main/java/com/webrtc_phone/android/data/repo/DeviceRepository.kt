@@ -1,6 +1,9 @@
 package com.webrtc_phone.android.data.repo
 
 import android.graphics.Bitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
@@ -90,18 +93,26 @@ class DeviceRepository(
     @Volatile
     private var loadedOnce = false
 
+    // 投屏和设置页面也需要接收配置变更。仅大盘订阅快照和设备列表。
+    init {
+        scope.launch {
+            ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                socket.start(this)
+                try { kotlinx.coroutines.awaitCancellation() } finally { socket.stop() }
+            }
+        }
+    }
+
     fun setActive(active: Boolean) {
         if (active) {
             if (activeJob?.isActive == true) return
             activeJob = scope.launch {
                 launch { refresh(showLoading = !loadedOnce) }
                 launch { loadMeta() }
-                socket.start(this)
                 launch { socket.events.collect(::onEvent) }
                 launch { fallbackPoll() }
             }
         } else {
-            socket.stop()
             activeJob?.cancel()
             activeJob = null
         }

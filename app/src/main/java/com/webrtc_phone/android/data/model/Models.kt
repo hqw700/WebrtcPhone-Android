@@ -57,6 +57,7 @@ data class DeviceInfo(
     val displays: List<DisplayInfo> = emptyList(),
     val projectionOnDemand: Boolean = false,
     val videoCodecs: List<String> = listOf("h264"),
+    val settingsKeys: Set<String>? = null,
     val secondaryDisplay: Boolean = false,
 ) {
     val primaryDisplay: DisplayInfo? get() = displays.firstOrNull()

@@ -9,20 +9,34 @@ import org.json.JSONObject
  */
 object ScrcpyOptions {
 
+    fun restrict(options: JSONObject, keys: Set<String>?) {
+        if (keys == null) return
+        if ("audio" !in keys || ("audio_source" !in keys && options.optString("audio_source", "output") != "output")) {
+            options.put("audio", false)
+        }
+        for (key in listOf("bwe", "min_bitrate", "max_bitrate", "power_off", "stay_awake", "video_codec_options",
+            "snapshot_interval", "audio_dup", "audio_source", "audio_gain", "audio_low_latency", "video_codec")) {
+            if (key !in keys) options.remove(key)
+        }
+        if ("video_codec" !in keys) options.remove("video_codec_options")
+    }
+
     fun build(target: StreamTarget): JSONObject {
         val s = target.settings
         val o = JSONObject()
             .put("max_fps", s.maxFps)
             .put("max_size", s.maxSize)
-            .put("bitrate", s.bitrateMbps * MBPS)
-            .put("min_bitrate", s.minBitrateMbps * MBPS)
-            .put("max_bitrate", s.maxBitrateMbps * MBPS)
+            .put("bitrate", (s.bitrateMbps * MBPS).toInt())
+            .put("min_bitrate", (s.minBitrateMbps * MBPS).toInt())
+            .put("max_bitrate", (s.maxBitrateMbps * MBPS).toInt())
             .put("bwe", s.bwe)
             .put("audio", s.audio)
-            .put("audio_gain", 1)
-            .put("audio_source", "output")
-            .put("audio_dup", true)
-            .put("audio_low_latency", false)
+            .put("audio_gain", s.audioGain)
+            .put("audio_source", s.audioSource)
+            .put("audio_dup", s.audioDup)
+            .put("audio_low_latency", s.audioLowLatency)
+            .put("snapshot_interval", s.snapshotInterval)
+            .put("video_codec_options", s.videoCodecOptions)
             .put("power_off", s.powerOff)
             .put("stay_awake", s.stayAwake)
 

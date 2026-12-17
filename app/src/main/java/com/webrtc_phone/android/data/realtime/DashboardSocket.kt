@@ -51,6 +51,7 @@ class DashboardSocket(
     private val endpoint: ServerEndpoint,
     private val tokenProvider: () -> String?,
     private val onUnauthorized: () -> Unit,
+    private val onSettings: () -> Unit = {},
 ) {
     private val _state = MutableStateFlow(SocketState.IDLE)
     val state: StateFlow<SocketState> = _state.asStateFlow()
@@ -114,6 +115,7 @@ class DashboardSocket(
                 val socket = httpFactory.webSocketFor(endpoint).newWebSocket(request, object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         opened = true
+                        onSettings()
                         _state.value = SocketState.CONNECTED
                     }
 
@@ -159,6 +161,7 @@ class DashboardSocket(
                 if (bytes != null && bytes.isNotEmpty()) DashboardEvent.SnapshotData(msg.optString("device_id"), bytes) else null
             }
             "snapshot_updated" -> DashboardEvent.SnapshotUpdated(msg.optString("device_id"), msg.optString("hash"))
+            "global_settings_updated", "device_settings_updated", "device_settings_reset" -> { onSettings(); null }
             "tags_update" -> DashboardEvent.Tags(Parsers.tags(msg))
             "device_screen_state" -> DashboardEvent.ScreenState(msg.optString("device_id"), msg.optString("screen_state"))
             else -> null

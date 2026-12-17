@@ -183,7 +183,7 @@ class LoginViewModel(private val c: AppContainer) : ViewModel() {
                     deviceName = res.device.displayName,
                     auth = StreamAuth.User(res.token),
                     mode = StreamMode.Screen,
-                    settings = c.settings.stream.value,
+                    settings = c.settings.direct(ep.serialize(), res.device.id),
                     transport = StreamTransport.WEBRTC,
                     displayHint = res.device.info.primaryDisplay?.let { it.width to it.height },
                     standalone = true,

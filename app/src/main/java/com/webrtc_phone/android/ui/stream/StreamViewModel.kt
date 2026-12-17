@@ -233,7 +233,7 @@ class StreamViewModel(private val c: AppContainer, initial: StreamTarget) : View
                 deviceId = d.id,
                 deviceName = name,
                 mode = StreamMode.Screen,
-                settings = settings.stream.value,
+                settings = settings.effective(d.id),
                 initialDeviceInfo = d.info,
                 projectionOnDemand = d.info.projectionOnDemand,
                 displayHint = d.info.primaryDisplay?.let { it.width to it.height },
@@ -255,6 +255,21 @@ class StreamViewModel(private val c: AppContainer, initial: StreamTarget) : View
             manager.open(initial)
             viewModelScope.launch {
                 session.collectLatest { s -> s?.remoteClipboard?.collect(::applyRemoteClipboard) }
+            }
+        }
+        if (!initial.standalone && !initial.isGuest) {
+            viewModelScope.launch {
+                settings.revision.collectLatest {
+                    if (c.sessions.session.value?.token != (initial.auth as? StreamAuth.User)?.token) return@collectLatest
+                    val updated = settings.effective(target.deviceId)
+                    val previous = target.settings
+                    if (updated != previous) {
+                        val next = target.copy(settings = updated)
+                        val previewOnly = previous.copy(previewSize = updated.previewSize,
+                            previewFps = updated.previewFps, previewBitrate = updated.previewBitrate) == updated
+                        if (previewOnly) target = next else reconnectWith(next)
+                    }
+                }
             }
         }
     }
@@ -386,10 +401,7 @@ class StreamViewModel(private val c: AppContainer, initial: StreamTarget) : View
 
     fun togglePowerOff() {
         val newPowerOff = !powerOff
-        settings.updateStream { it.copy(powerOff = newPowerOff) }
-        val newTarget = target.copy(settings = settings.stream.value)
-        toast(if (newPowerOff) "开启息屏连接 (防窥省电)" else "恢复正常亮屏连接")
-        reconnectWith(newTarget)
+        applyQuality { it.copy(powerOff = newPowerOff) }
     }
 
     fun toggleAudio() {
@@ -398,8 +410,18 @@ class StreamViewModel(private val c: AppContainer, initial: StreamTarget) : View
     }
 
     fun applyQuality(transform: (StreamSettings) -> StreamSettings) {
-        settings.updateStream(transform)
-        reconnectWith(target.copy(settings = settings.stream.value))
+        if (target.standalone || target.isGuest) {
+            val next = transform(target.settings)
+            if (target.standalone) settings.saveDirect(target.endpoint.serialize(), target.deviceId, next)
+            reconnectWith(target.copy(settings = next))
+        } else settings.updateDevice(target.deviceId, transform)
+    }
+
+    fun resetQuality() {
+        if (target.standalone || target.isGuest) {
+            if (target.standalone) settings.saveDirect(target.endpoint.serialize(), target.deviceId, null)
+            reconnectWith(target.copy(settings = settings.stream.value))
+        } else settings.resetDevice(target.deviceId)
     }
 
     fun switchCamera(params: CameraParams) {

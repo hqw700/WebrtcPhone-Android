@@ -99,11 +99,13 @@ fun SubScreen(
 @Composable
 fun StreamSettingsScreen(repo: SettingsRepository, policy: UserPolicy?, onBack: () -> Unit) {
     val s by repo.stream.collectAsStateWithLifecycle()
-    SubScreen("画质与编码", onBack, actions = { TextButton(onClick = { repo.resetStream() }) { Text("恢复默认") } }) { pad ->
+    SubScreen("全局画质与编码", onBack, actions = { TextButton(onClick = { repo.resetStream() }) { Text("恢复默认") } }) { pad ->
         Column(Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            val mode by repo.mode.collectAsStateWithLifecycle()
+            Text(mode.label, modifier = Modifier.padding(12.dp))
             StreamQualityEditor(s, policy, onChange = { t -> repo.updateStream(t) })
             Text(
-                "设置在下次连接时生效；投屏中修改会自动快速重连。管理员禁止修改的项目以服务端配置为准。",
+                "管理员修改全局画质后，所有跟随全局的设备都会更新。只想调整一台设备时，请在投屏页修改。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(20.dp)
             )
@@ -143,6 +145,11 @@ fun StreamQualityEditor(
             }
         }
         Text("设备或本机解码器不支持首选编码时使用 H.264。", modifier = Modifier.padding(12.dp))
+        if (s.videoCodec.wireName == "h264") {
+            SwitchRow("H.264 基线模式", s.videoCodecOptions == "profile=1", { b ->
+                onChange { it.copy(videoCodecOptions = if (b) "profile=1" else "") }
+            }, "兼容部分旧设备")
+        }
     }
     SectionCard(title = "高级参数") {
         SliderRow(
@@ -155,7 +162,7 @@ fun StreamQualityEditor(
         ) { v -> onChange { it.copy(maxFps = (v / 15).toInt() * 15, preset = QualityPreset.CUSTOM) } }
         SliderRow(
             "码率", s.bitrateMbps.toFloat(), 1f..40f, 38, label = "${s.bitrateMbps} Mbps", enabled = !lockBitrate,
-        ) { v -> onChange { it.copy(bitrateMbps = v.toInt(), preset = QualityPreset.CUSTOM) } }
+        ) { v -> onChange { it.copy(bitrateMbps = v.toDouble(), preset = QualityPreset.CUSTOM) } }
         SwitchRow(
             "动态码率 (BWE)", s.bwe, { b -> onChange { it.copy(bwe = b) } },
             subtitle = "根据网络状况自动调节 ${s.minBitrateMbps}–${s.maxBitrateMbps} Mbps，弱网更流畅",
@@ -163,10 +170,26 @@ fun StreamQualityEditor(
         )
         if (s.bwe) {
             SliderRow("最低码率", s.minBitrateMbps.toFloat(), 1f..20f, 18, "${s.minBitrateMbps} Mbps", !lockBitrate) { v ->
-                onChange { it.copy(minBitrateMbps = v.toInt()) }
+                onChange { it.copy(minBitrateMbps = v.toDouble()) }
             }
             SliderRow("最高码率", s.maxBitrateMbps.toFloat(), 2f..60f, 57, "${s.maxBitrateMbps} Mbps", !lockBitrate) { v ->
-                onChange { it.copy(maxBitrateMbps = v.toInt()) }
+                onChange { it.copy(maxBitrateMbps = v.toDouble()) }
+            }
+        }
+        if (s.audio) {
+            SliderRow("音频增益", s.audioGain.toFloat(), 0.5f..3f, 9, "${s.audioGain} 倍", !lockAudio) { v ->
+                onChange { it.copy(audioGain = v.toDouble()) }
+            }
+            if (s.audioSource == "playback") SwitchRow("保留设备外放", s.audioDup, { b ->
+                onChange { it.copy(audioDup = b) }
+            }, null, enabled = !lockAudio)
+            SwitchRow("低延迟音频", s.audioLowLatency, { b -> onChange { it.copy(audioLowLatency = b) } }, null, enabled = !lockAudio)
+        }
+        SwitchRow("保持被控设备唤醒", s.stayAwake, { b -> onChange { it.copy(stayAwake = b) } }, null)
+        FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("output" to "系统混音", "playback" to "应用内录", "mic" to "麦克风").forEach { (key, label) ->
+                FilterChip(selected = s.audioSource == key, enabled = !lockAudio,
+                    onClick = { onChange { it.copy(audioSource = key) } }, label = { Text(label) })
             }
         }
         SwitchRow("传输声音", s.audio, { b -> onChange { it.copy(audio = b) } }, subtitle = "Opus 音频，关闭可节省约 128Kbps", enabled = !lockAudio)
@@ -174,6 +197,22 @@ fun StreamQualityEditor(
             "开启息屏连接", s.powerOff, { b -> onChange { it.copy(powerOff = b) } },
             subtitle = "唤醒录屏后自动切断真机显示背光 (防窥省电)",
         )
+    }
+    SectionCard(title = "大盘预览") {
+        SliderRow("快照间隔", s.snapshotInterval.toFloat().coerceAtLeast(0f), 0f..60f, 59,
+            if (s.snapshotInterval == -1) "关闭" else "${s.snapshotInterval} 秒", true) { v ->
+            onChange { it.copy(snapshotInterval = if (v < 1) -1 else Math.round(v)) }
+        }
+        Text("实时预览参数供 Web 和桌面端使用", modifier = Modifier.padding(12.dp))
+        SliderRow("预览长边", s.previewSize.toFloat(), 0f..1080f, 17, "${s.previewSize}px", true) { v ->
+            onChange { it.copy(previewSize = Math.round(v)) }
+        }
+        SliderRow("预览帧率", s.previewFps.toFloat(), 1f..60f, 58, "${s.previewFps} fps", true) { v ->
+            onChange { it.copy(previewFps = Math.round(v)) }
+        }
+        SliderRow("预览码率", s.previewBitrate.toFloat(), 0.1f..5f, 48, "${s.previewBitrate} Mbps", true) { v ->
+            onChange { it.copy(previewBitrate = Math.round(v * 10) / 10.0) }
+        }
     }
 }
 
@@ -218,8 +257,8 @@ fun AppSettingsScreen(repo: SettingsRepository, onBack: () -> Unit) {
                 SwitchRow("显示虚拟导航键", a.showNavBar, { b -> repo.updateApp { it.copy(showNavBar = b) } }, "画面下方显示 返回/主页/多任务", Icons.Outlined.ViewAgenda)
                 SwitchRow("显示性能指标", a.showStats, { b -> repo.updateApp { it.copy(showStats = b) } }, "实时显示视频编码、延迟、帧率、码率和丢包", Icons.Outlined.Insights)
                 SwitchRow("投屏时保持亮屏", a.keepScreenOn, { b -> repo.updateApp { it.copy(keepScreenOn = b) } }, null, Icons.Outlined.ScreenLockPortrait)
-                SwitchRow("保持被控设备唤醒", s.stayAwake, { b -> repo.updateStream { it.copy(stayAwake = b) } }, null, Icons.Outlined.ScreenLockPortrait)
-                SwitchRow("开启息屏连接", s.powerOff, { b -> repo.updateStream { it.copy(powerOff = b) } }, "唤醒录屏后自动切断真机显示背光 (防窥省电)", Icons.Outlined.DarkMode)
+                SwitchRow("全局保持被控设备唤醒", s.stayAwake, { b -> repo.updateStream { it.copy(stayAwake = b) } }, null, Icons.Outlined.ScreenLockPortrait)
+                SwitchRow("全局息屏连接", s.powerOff, { b -> repo.updateStream { it.copy(powerOff = b) } }, "唤醒录屏后自动切断真机显示背光 (防窥省电)", Icons.Outlined.DarkMode)
                 SwitchRow("触控振动反馈", a.haptics, { b -> repo.updateApp { it.copy(haptics = b) } }, null, Icons.Outlined.Vibration)
                 SwitchRow("剪贴板双向同步", a.clipboardSync, { b -> repo.updateApp { it.copy(clipboardSync = b) } }, "本机复制自动同步到云手机，反之亦然", Icons.Outlined.ContentPaste)
                 SwitchRow("断线自动重连", a.autoReconnect, { b -> repo.updateApp { it.copy(autoReconnect = b) } }, "网络切换/抖动后自动恢复（最多 3 次）", Icons.Outlined.Sync)

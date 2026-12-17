@@ -1,6 +1,18 @@
 package com.webrtc_phone.android.data.settings
 
 import android.content.Context
+import com.webrtc_phone.android.BuildConfig
+import android.widget.Toast
+import com.webrtc_phone.android.data.api.ApiClient
+import com.webrtc_phone.android.core.net.ApiException
+import com.webrtc_phone.android.data.model.AuthSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,23 +46,32 @@ enum class VideoCodecPreference(val wireName: String, val label: String) {
 
 /** 投屏编码参数（下发给 agent 的 scrcpy_options） */
 data class StreamSettings(
-    val preset: QualityPreset = QualityPreset.STANDARD,
+    val preset: QualityPreset = QualityPreset.CUSTOM,
     /** 0 = 不限制 */
     val maxSize: Int = QualityPreset.STANDARD.maxSize,
     /** 0 = 不限制 */
-    val maxFps: Int = QualityPreset.STANDARD.maxFps,
-    val bitrateMbps: Int = QualityPreset.STANDARD.bitrateMbps,
+    val maxFps: Int = 60,
+    val bitrateMbps: Double = 4.0,
     val bwe: Boolean = true,
-    val minBitrateMbps: Int = 1,
-    val maxBitrateMbps: Int = 20,
-    val audio: Boolean = true,
+    val minBitrateMbps: Double = 1.0,
+    val maxBitrateMbps: Double = 8.0,
+    val audio: Boolean = false,
+    val audioSource: String = "output",
+    val audioGain: Double = 1.0,
+    val audioDup: Boolean = true,
+    val audioLowLatency: Boolean = false,
+    val videoCodecOptions: String = "",
+    val snapshotInterval: Int = 10,
+    val previewSize: Int = 360,
+    val previewFps: Int = 10,
+    val previewBitrate: Double = 1.0,
     val powerOff: Boolean = false,
     val stayAwake: Boolean = false,
     val videoCodec: VideoCodecPreference = VideoCodecPreference.H264,
 ) {
     fun withPreset(p: QualityPreset): StreamSettings =
         if (p == QualityPreset.CUSTOM) copy(preset = p)
-        else copy(preset = p, maxSize = p.maxSize, maxFps = p.maxFps, bitrateMbps = p.bitrateMbps)
+        else copy(preset = p, maxSize = p.maxSize, maxFps = p.maxFps, bitrateMbps = p.bitrateMbps.toDouble())
 }
 
 /** 应用级偏好 */
@@ -77,23 +98,135 @@ class SettingsRepository(context: Context) {
     private val _app = MutableStateFlow(loadApp())
     val app: StateFlow<AppSettings> = _app.asStateFlow()
 
-    @Synchronized
-    fun updateStream(transform: (StreamSettings) -> StreamSettings) {
-        val v = sanitize(transform(_stream.value))
-        prefs.edit()
-            .putString("s_preset", v.preset.name)
-            .putInt("s_max_size", v.maxSize)
-            .putInt("s_max_fps", v.maxFps)
-            .putInt("s_bitrate", v.bitrateMbps)
-            .putBoolean("s_bwe", v.bwe)
-            .putInt("s_min_bitrate", v.minBitrateMbps)
-            .putInt("s_max_bitrate", v.maxBitrateMbps)
-            .putBoolean("s_audio", v.audio)
-            .putBoolean("s_power_off", v.powerOff)
-            .putBoolean("s_stay_awake", v.stayAwake)
-            .putString("s_video_codec", v.videoCodec.wireName)
-            .apply()
-        _stream.value = v
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mutex = Mutex()
+    private val _revision = MutableStateFlow(0L)
+    val revision = _revision.asStateFlow()
+    private var account: AuthSession? = null
+    private var client: ApiClient? = null
+    private var cacheKey = "stream.local"
+    private var snapshot = JSONObject()
+    private val _mode = MutableStateFlow(SettingsMode.CHECKING)
+    val mode = _mode.asStateFlow()
+
+    fun bind(session: AuthSession?, api: ApiClient?) {
+        if (account == session && client === api) return
+        account = session
+        client = api
+        _mode.value = if (api == null) SettingsMode.LOCAL else SettingsMode.CHECKING
+        cacheKey = if (session == null) "stream.local" else "stream.v1.${session.serverUrl.length}:${session.serverUrl}:${session.username}"
+        val saved = runCatching { JSONObject(prefs.getString(cacheKey, "{}")!!) }.getOrDefault(JSONObject())
+        publish(saved)
+        refresh()
+    }
+
+    private fun publish(value: JSONObject) {
+        snapshot = value
+        val global = value.optJSONObject("global")
+        _stream.value = if (global == null) loadStream() else StreamSettings().overlay(global)
+        _revision.value++
+    }
+
+    fun effective(id: String) = stream.value.overlay(snapshot.optJSONObject("devices")?.optJSONObject(id))
+
+    // 直连设备不经过账号信令服务，只在本机按端点和设备保存差异。
+    private fun directKey(endpoint: String, id: String) = "direct.${endpoint.length}:$endpoint:$id"
+
+    fun direct(endpoint: String, id: String): StreamSettings {
+        val patch = runCatching { JSONObject(prefs.getString(directKey(endpoint, id), "{}")!!) }.getOrNull()
+        return stream.value.overlay(patch)
+    }
+
+    fun saveDirect(endpoint: String, id: String, next: StreamSettings?) {
+        val edit = prefs.edit()
+        val key = directKey(endpoint, id)
+        if (next == null) edit.remove(key)
+        else edit.putString(key, stream.value.diff(next, null).toString())
+        edit.apply()
+    }
+
+    private suspend fun fetch(api: ApiClient) {
+        val (mode, remote) = SettingsProtocol.negotiate(BuildConfig.VERSION_NAME) { path ->
+            check(client === api)
+            try { JSONObject(api.get(path)) } catch (_: ApiException.NotFound) { null }
+        }
+        if (client !== api) return
+        val value = if (mode == SettingsMode.SYNC) requireNotNull(remote) else {
+            val cached = JSONObject(prefs.getString("$cacheKey.$mode", "{}")!!)
+            val global = remote ?: cached.optJSONObject("global") ?: snapshot.optJSONObject("global") ?: loadStream().wire()
+            JSONObject().put("global", global).put("devices",
+                cached.optJSONObject("devices") ?: snapshot.optJSONObject("devices") ?: JSONObject())
+        }
+        _mode.value = mode
+        prefs.edit().putString(cacheKey, value.toString()).apply()
+        publish(value)
+    }
+
+    fun refresh() {
+        val api = client ?: return
+        scope.launch {
+            mutex.withLock {
+                if (api === client) runCatching { fetch(api) }.onFailure {
+                    if (api === client) _mode.value = SettingsMode.OFFLINE
+                }
+            }
+        }
+    }
+
+    fun updateStream(transform: (StreamSettings) -> StreamSettings) = edit("", false, transform)
+    fun updateDevice(id: String, transform: (StreamSettings) -> StreamSettings) = edit(id, false, transform)
+    fun resetDevice(id: String) = edit(id, true) { it }
+    fun resetStream() = edit("", true) { StreamSettings() }
+
+    private fun edit(id: String, reset: Boolean, transform: (StreamSettings) -> StreamSettings) {
+        val api = client
+        scope.launch {
+            mutex.withLock {
+                if (api !== client) return@withLock
+                try {
+                    if (api != null && mode.value != SettingsMode.SYNC) fetch(api)
+                    if (api !== client) return@withLock
+                    val base = effective(id)
+                    val next = transform(base)
+                    require(next.minBitrateMbps <= next.maxBitrateMbps) { "最低码率不得超过最高码率" }
+                    val patch = base.diff(next, if (id.isEmpty()) null else stream.value)
+                    if (!reset && patch.length() == 0) return@withLock
+                    val active = mode.value
+                    if (id.isEmpty() && active != SettingsMode.LOCAL && account?.isAdmin != true)
+                        throw ApiException.Forbidden("仅管理员可修改全局画质，请在投屏页设置单机画质")
+                    val result = if (api != null && active == SettingsMode.SYNC) {
+                        val body = JSONObject().put("version", snapshot.getLong("version"))
+                            .put("settings_schema_version", 1).put("device_id", id).put("patch", patch).put("reset", reset)
+                        SettingsProtocol.validate(JSONObject(api.post(SettingsProtocol.SYNC, body)))
+                    } else {
+                        val local = JSONObject(snapshot.toString())
+                        if (id.isNotEmpty()) {
+                            val devices = local.optJSONObject("devices") ?: JSONObject()
+                            val dev = if (reset) JSONObject() else devices.optJSONObject(id) ?: JSONObject()
+                            local.put("devices", devices.put(id, SettingsProtocol.patch(dev, patch)))
+                        } else if (api != null && active == SettingsMode.LEGACY) {
+                            val latest = JSONObject(api.get(SettingsProtocol.GLOBAL))
+                            if (api !== client) return@withLock
+                            val body = SettingsProtocol.patch(latest, if (reset) next.wire() else patch)
+                            val response = JSONObject(api.post(SettingsProtocol.GLOBAL, body))
+                            check(response.optString("status") == "success") { "旧版服务器未确认保存" }
+                            local.put("global", body)
+                        } else local.put("global", next.wire())
+                        local
+                    }
+                    if (api !== client) return@withLock
+                    val editor = prefs.edit().putString(cacheKey, result.toString())
+                    if (active != SettingsMode.SYNC) editor.putString("$cacheKey.$active", result.toString())
+                    editor.apply()
+                    publish(result)
+                } catch (e: Exception) {
+                    if (api !== client) return@withLock
+                    Toast.makeText(appContext, "投屏配置保存失败，${e.message}", Toast.LENGTH_LONG).show()
+                    refresh()
+                }
+            }
+        }
     }
 
     @Synchronized
@@ -113,20 +246,6 @@ class SettingsRepository(context: Context) {
         _app.value = v
     }
 
-    fun resetStream() = updateStream { StreamSettings() }
-
-    private fun sanitize(s: StreamSettings): StreamSettings {
-        val min = s.minBitrateMbps.coerceIn(1, 50)
-        val max = s.maxBitrateMbps.coerceIn(min, 100)
-        return s.copy(
-            maxSize = s.maxSize.coerceIn(0, 4096),
-            maxFps = s.maxFps.coerceIn(0, 144),
-            bitrateMbps = s.bitrateMbps.coerceIn(1, 100),
-            minBitrateMbps = min,
-            maxBitrateMbps = max,
-        )
-    }
-
     private fun loadStream(): StreamSettings {
         val d = StreamSettings()
         return StreamSettings(
@@ -134,10 +253,10 @@ class SettingsRepository(context: Context) {
                 .getOrDefault(d.preset),
             maxSize = prefs.getInt("s_max_size", d.maxSize),
             maxFps = prefs.getInt("s_max_fps", d.maxFps),
-            bitrateMbps = prefs.getInt("s_bitrate", d.bitrateMbps),
+            bitrateMbps = prefs.getInt("s_bitrate", d.bitrateMbps.toInt()).toDouble(),
             bwe = prefs.getBoolean("s_bwe", d.bwe),
-            minBitrateMbps = prefs.getInt("s_min_bitrate", d.minBitrateMbps),
-            maxBitrateMbps = prefs.getInt("s_max_bitrate", d.maxBitrateMbps),
+            minBitrateMbps = prefs.getInt("s_min_bitrate", d.minBitrateMbps.toInt()).toDouble(),
+            maxBitrateMbps = prefs.getInt("s_max_bitrate", d.maxBitrateMbps.toInt()).toDouble(),
             audio = prefs.getBoolean("s_audio", d.audio),
             videoCodec = VideoCodecPreference.entries.find { it.wireName == prefs.getString("s_video_codec", null) } ?: d.videoCodec,
             powerOff = prefs.getBoolean("s_power_off", d.powerOff),

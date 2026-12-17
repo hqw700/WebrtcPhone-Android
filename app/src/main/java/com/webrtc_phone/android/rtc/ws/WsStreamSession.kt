@@ -114,15 +114,15 @@ class WsStreamSession(
 
     private fun requestPreview(webSocket: WebSocket, hevc: Boolean) {
         val s = target.settings
-        val bps = (s.bitrateMbps.coerceAtLeast(1)) * 1_000_000
+        val bps = (s.bitrateMbps * 1_000_000).toInt()
         webSocket.send(
             WsProtocol.startPreview(
                 deviceId = target.deviceId,
                 fps = s.maxFps,
                 maxSize = s.maxSize,
                 bitrateBps = bps,
-                stayAwake = true,
-                hevc = hevc,
+                stayAwake = s.stayAwake.takeUnless { target.initialDeviceInfo?.settingsKeys?.contains("stay_awake") == false },
+                hevc = hevc && target.initialDeviceInfo?.settingsKeys?.contains("video_codec") != false,
             )
         )
     }

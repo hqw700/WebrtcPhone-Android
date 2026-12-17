@@ -83,7 +83,7 @@ object WsProtocol {
      * start_preview。bitrate 语义对齐 web：>=10000 视为 bps 原样下发；否则按 Mbps 乘 1_000_000。
      * 这里统一传入 bps（调用方用 StreamSettings.bitrate），直接下发。
      */
-    fun startPreview(deviceId: String, fps: Int, maxSize: Int, bitrateBps: Int, stayAwake: Boolean, hevc: Boolean = false): String =
+    fun startPreview(deviceId: String, fps: Int, maxSize: Int, bitrateBps: Int, stayAwake: Boolean?, hevc: Boolean = false): String =
         JSONObject().apply {
             put("message_type", "start_preview")
             put("type", "start_preview")
@@ -91,7 +91,7 @@ object WsProtocol {
             if (fps > 0) put("fps", fps)
             if (maxSize > 0) put("max_size", maxSize)
             if (bitrateBps > 0) put("bitrate", bitrateBps)
-            put("stay_awake", stayAwake)
+            if (stayAwake != null) put("stay_awake", stayAwake)
             if (hevc) put("video_codec", "h265")
         }.toString()
 

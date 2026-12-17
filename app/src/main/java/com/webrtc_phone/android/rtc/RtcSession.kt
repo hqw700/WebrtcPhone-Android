@@ -335,6 +335,7 @@ class RtcSession(
     private fun requestVideoOffer() {
         val options = ScrcpyOptions.build(target).put("video_codec", requestedCodec)
         if (requestedCodec != "h264") options.put("video_codec_options", "")
+        ScrcpyOptions.restrict(options, _deviceInfo.value?.settingsKeys)
         val window = if (target.mode == StreamMode.SecondaryDisplay) {
             val metrics = context.resources.displayMetrics
             org.json.JSONObject().put("width", metrics.widthPixels.coerceIn(128, 4096))

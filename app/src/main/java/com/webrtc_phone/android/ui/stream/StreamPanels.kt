@@ -183,12 +183,19 @@ fun TextSendPanel(vm: StreamViewModel) {
 
 @Composable
 fun QualityPanel(vm: StreamViewModel, onApplied: () -> Unit) {
-    val s by vm.settings.stream.collectAsStateWithLifecycle()
-    var draft by remember { mutableStateOf(s) }
+    val s = vm.target.settings
+    var draft by remember(s, vm.target.deviceId) { mutableStateOf(s) }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+        val syncMode by vm.settings.mode.collectAsStateWithLifecycle()
+        Text(when {
+            vm.target.isGuest -> "分享会话，仅本次生效"
+            vm.target.standalone -> "直连配置仅保存在本机"
+            else -> syncMode.label
+        }, modifier = Modifier.padding(12.dp))
+        if (vm.target.initialDeviceInfo?.settingsKeys == null) Text("设备未声明可选能力，部分设置可能不生效", modifier = Modifier.padding(12.dp))
         StreamQualityEditor(draft, null, onChange = { t -> draft = t(draft) })
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = { draft = s }) { Text("还原") }
+            TextButton(onClick = { vm.resetQuality(); onApplied() }) { Text("跟随全局") }
             Spacer(Modifier.width(8.dp))
             Button(enabled = draft != s, onClick = { vm.applyQuality { draft }; onApplied() }) { Text("应用并重连") }
         }
